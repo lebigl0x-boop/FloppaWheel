@@ -90,25 +90,27 @@ function drawFrame(canvas, rotation, segments, highlightName, centerImg) {
     ctx.lineWidth = 2
     ctx.stroke()
 
-    // Text
+    // Text — radial orientation (centre → bord)
     if (seg.angle > 0.04) {
       const mid = startAngle + seg.angle / 2
-      const tr = radius * 0.62
+      const tr = radius * 0.58
       const tx = cx + Math.cos(mid) * tr
       const ty = cy + Math.sin(mid) * tr
 
       ctx.save()
       ctx.translate(tx, ty)
-      ctx.rotate(mid + Math.PI / 2)
+      // Flip left-half segments so text reads right-side-up from outside
+      const isLeftHalf = Math.cos(mid) < 0
+      ctx.rotate(isLeftHalf ? mid + Math.PI : mid)
 
-      const fs = Math.min(14, Math.max(7, seg.angle * radius * 0.26))
+      const fs = Math.min(13, Math.max(6, seg.angle * radius * 0.22))
       ctx.font = `bold ${fs}px sans-serif`
       ctx.textAlign = 'center'
       ctx.textBaseline = 'middle'
       ctx.shadowColor = 'rgba(0,0,0,0.9)'
       ctx.shadowBlur = 4
 
-      const maxCh = Math.max(3, Math.floor((seg.angle * radius * 0.9) / (fs * 0.55)))
+      const maxCh = Math.max(3, Math.floor((radius * 0.68) / (fs * 0.58)))
       let label = seg.name
       if (label.length > maxCh) label = label.slice(0, maxCh - 1) + '…'
 
@@ -162,7 +164,7 @@ function drawFrame(canvas, rotation, segments, highlightName, centerImg) {
   ctx.restore()
 }
 
-export default function SpinningWheel({ items, onWinner, spinRef }) {
+export default function SpinningWheel({ items, onWinner, onRegisterSpin }) {
   const canvasRef = useRef(null)
   const rotationRef = useRef(0)
   const animRef = useRef(null)
@@ -252,15 +254,15 @@ export default function SpinningWheel({ items, onWinner, spinRef }) {
   }, [isSpinning, items, onWinner])
 
   useEffect(() => {
-    if (spinRef) spinRef.current = spin
-  }, [spin, spinRef])
+    onRegisterSpin?.(spin)
+  }, [spin, onRegisterSpin])
 
   useEffect(() => () => { if (animRef.current) cancelAnimationFrame(animRef.current) }, [])
 
   const canSpin = !isSpinning && items.length > 0
 
   return (
-    <div className="flex flex-col items-center gap-5 w-full" style={{ maxWidth: 580 }}>
+    <div className="flex flex-col items-center gap-5 w-full">
       <div className="w-full" style={{ aspectRatio: '1 / 1' }}>
         <canvas
           ref={canvasRef}

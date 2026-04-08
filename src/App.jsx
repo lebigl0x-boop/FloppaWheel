@@ -6,6 +6,9 @@ import WheelTabs from './components/WheelTabs'
 import WinnerPopup from './components/WinnerPopup'
 import SetupScreen from './components/SetupScreen'
 import ReminderPanel from './components/ReminderPanel'
+import PresetPanel from './components/PresetPanel'
+import MemeWheelPanel from './components/MemeWheelPanel'
+import { PRESETS, DEFAULT_PRESET_CONFIG } from './presets'
 
 const BOTS = new Set([
   'nightbot', 'streamelements', 'moobot', 'fossabot', 'streamlabs',
@@ -50,6 +53,17 @@ function makeFreeWheel() {
   }
 }
 
+function makeMemeWheel() {
+  return {
+    id: genId(),
+    name: 'Memecoins',
+    type: 'memecoin',
+    items: [],
+    memeCount: 20,
+    winHistory: [],
+  }
+}
+
 function parseFreeItems(text) {
   const seen = new Set()
   return text
@@ -76,9 +90,9 @@ function loadSaved() {
   return null
 }
 
-function saveToDisk(wheels, activeId) {
+function saveToDisk(wheels, activeId, presetConfig) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ wheels, activeId }))
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ wheels, activeId, presetConfig }))
   } catch {}
 }
 
@@ -95,11 +109,18 @@ export default function App() {
   const [tError, setTError] = useState('')
   const [msgCount, setMsgCount] = useState(0)
 
-  const [winner, setWinner] = useState(null) // { wheelId, name }
+  const [winner, setWinner] = useState(null) // { wheelId, name, presetId }
   const [namesLoading, setNamesLoading] = useState(false)
+  const [presetConfig, setPresetConfig] = useState(
+    () => _saved?.presetConfig || DEFAULT_PRESET_CONFIG
+  )
+  const [showPresets, setShowPresets] = useState(false)
+  // { game: 'Black Jack', sessionId, results: { 'Nb Table': '3', ... }, totalWheels: N }
+  const [presetSession, setPresetSession] = useState(null)
+  const [resultsModalOpen, setResultsModalOpen] = useState(false)
 
   const clientRef = useRef(null)
-  const spinRef = useRef(null)
+  const spinFnsRef = useRef({})   // { wheelId: spinFn }
   const namesTimerRef = useRef(null)
   const namesMaxTimerRef = useRef(null)
 
@@ -110,7 +131,7 @@ export default function App() {
     setWheels(prev => prev.map(w => w.id === id ? { ...w, ...patch } : w)), [])
 
   const addWheel = useCallback((type) => {
-    const w = type === 'free' ? makeFreeWheel() : makeTwitchWheel()
+    const w = type === 'memecoin' ? makeMemeWheel() : type === 'free' ? makeFreeWheel() : makeTwitchWheel()
     setWheels(prev => [...prev, w])
     setActiveId(w.id)
   }, [])
@@ -166,8 +187,56 @@ export default function App() {
 
   // ─── Autosave to localStorage ────────────────────────────────────────────────
   useEffect(() => {
-    saveToDisk(wheels, activeId)
-  }, [wheels, activeId])
+    saveToDisk(wheels, activeId, presetConfig)
+  }, [wheels, activeId, presetConfig])
+
+  // ─── Preset actions ──────────────────────────────────────────────────────────
+  const updatePresetConfig = useCallback((key, vals) => {
+    setPresetConfig(prev => ({ ...prev, [key]: vals }))
+  }, [])
+
+  const launchPreset = useCallback((presetId) => {
+    const preset = PRESETS.find(p => p.id === presetId)
+    if (!preset) return
+    const masterWheel = {
+      id: genId(),
+      name: preset.name,
+      type: 'free',
+      freeText: preset.masterItems.join('\n'),
+      items: preset.masterItems.map(name => ({ name, weight: 1 })),
+      winHistory: [],
+      presetId,
+    }
+    setWheels([masterWheel])
+    setActiveId(masterWheel.id)
+    setPresetSession(null)
+    setResultsModalOpen(false)
+  }, [])
+
+  const generateSubWheels = useCallback((presetId, gameName) => {
+    const preset = PRESETS.find(p => p.id === presetId)
+    if (!preset) return
+    const defs = preset.subWheels[gameName]
+    if (!defs) return
+    const sessionId = genId()
+    setPresetConfig(cfg => {
+      const newWheels = defs.map(def => ({
+        id: genId(),
+        name: def.name,
+        type: 'free',
+        freeText: (def.configKey ? cfg[def.configKey] : def.items).join('\n'),
+        items: (def.configKey ? cfg[def.configKey] : def.items).map(n => ({ name: n, weight: 1 })),
+        winHistory: [],
+        presetSessionId: sessionId,
+      }))
+      setWheels(newWheels)
+      setActiveId(newWheels[0].id)
+      setWinner(null)
+      setResultsModalOpen(false)
+      setPresetSession({ game: gameName, sessionId, results: {}, totalWheels: defs.length })
+      return cfg
+    })
+  }, [])
 
   // ─── Rescan: re-request NAMES from IRC on demand ─────────────────────────────
   const rescan = useCallback(() => {
@@ -306,12 +375,57 @@ export default function App() {
   }, [])
 
   // ─── Winner logic ────────────────────────────────────────────────────────────
-  const onWinner = useCallback((name) => {
-    setWinner({ wheelId: activeWheel.id, name })
+  const onWinner = useCallback((wheelId, name, presetId, wheelName, presetSessionId) => {
+    // Always record in history
+    setWheels(prev => {
+      const wheel = prev.find(w => w.id === wheelId)
+      const fullAddress = wheel?.memeAddresses?.[name] || null
+      const updated = prev.map(w =>
+        w.id !== wheelId ? w : { ...w, winHistory: [name, ...w.winHistory].slice(0, 10) }
+      )
+      if (presetSessionId) {
+        setPresetSession(ps =>
+          ps ? { ...ps, results: { ...ps.results, [wheelName]: name } } : null
+        )
+      } else {
+        setWinner({ wheelId, name, presetId: presetId || null, fullAddress })
+      }
+      return updated
+    })
+  }, [])
+
+  const spinAll = useCallback(() => {
+    Object.values(spinFnsRef.current).forEach(fn => fn?.())
+  }, [])
+
+  // Auto-open results modal when all sub-wheels have a result
+  useEffect(() => {
+    if (
+      presetSession &&
+      presetSession.totalWheels &&
+      Object.keys(presetSession.results).length >= presetSession.totalWheels
+    ) {
+      setResultsModalOpen(true)
+    }
+  }, [presetSession])
+
+  const setMemeItems = useCallback((wheelId, items) => {
     setWheels(prev => prev.map(w =>
-      w.id !== activeWheel.id ? w : { ...w, winHistory: [name, ...w.winHistory].slice(0, 10) }
+      w.id !== wheelId ? w : { ...w, items: items.map(name => ({ name, weight: 1 })) }
     ))
-  }, [activeWheel.id])
+  }, [])
+
+  const setMemeAddresses = useCallback((wheelId, addressMap) => {
+    setWheels(prev => prev.map(w =>
+      w.id !== wheelId ? w : { ...w, memeAddresses: addressMap }
+    ))
+  }, [])
+
+  const setMemeCount = useCallback((wheelId, count) => {
+    setWheels(prev => prev.map(w =>
+      w.id !== wheelId ? w : { ...w, memeCount: count }
+    ))
+  }, [])
 
   const handleClose = useCallback(() => setWinner(null), [])
 
@@ -320,8 +434,11 @@ export default function App() {
   }, [winner, removeItem])
 
   const handleRemoveAndSpin = useCallback(() => {
-    if (winner) { removeItem(winner.wheelId, winner.name); setWinner(null) }
-    setTimeout(() => spinRef.current?.(), 80)
+    if (!winner) return
+    const { wheelId } = winner
+    removeItem(wheelId, winner.name)
+    setWinner(null)
+    setTimeout(() => spinFnsRef.current[wheelId]?.(), 80)
   }, [winner, removeItem])
 
   // ─── Render ──────────────────────────────────────────────────────────────────
@@ -345,6 +462,14 @@ export default function App() {
       {/* ── Top bar ── */}
       <div className="h-12 bg-gray-800 border-b border-gray-700 flex items-center px-4 gap-3 flex-shrink-0">
         <span className="text-purple-400 font-black text-lg tracking-tight flex-shrink-0">🎡 TwitchWheel</span>
+
+        <button
+          onClick={() => setShowPresets(true)}
+          className="flex items-center gap-2 text-xs font-bold px-3 py-1.5 rounded-lg border border-yellow-500/30 bg-yellow-500/10 text-yellow-400 hover:bg-yellow-500/20 hover:border-yellow-500/50 transition-all flex-shrink-0"
+        >
+          <img src="/logo-favicon.png" alt="" className="w-4 h-4 rounded object-contain" />
+          Presets
+        </button>
 
         <WheelTabs
           wheels={wheels}
@@ -378,25 +503,104 @@ export default function App() {
       {/* ── Body ── */}
       <div className="flex flex-1 overflow-hidden">
         {/* Wheel canvas area */}
-        <div className="flex-1 flex flex-col items-center justify-start p-6 gap-4 overflow-auto">
-          <SpinningWheel
-            key={activeWheel.id}
-            items={activeWheel.items}
-            onWinner={onWinner}
-            spinRef={spinRef}
-          />
+        <div className="flex-1 flex flex-col items-center p-4 gap-4 overflow-auto">
 
-          {activeWheel.winHistory.length > 0 && (
-            <div className="w-full max-w-xl">
-              <p className="text-xs text-gray-500 uppercase tracking-wider mb-2">Derniers gagnants</p>
-              <div className="flex flex-wrap gap-2">
-                {activeWheel.winHistory.map((w, i) => (
-                  <span key={i} className="bg-gray-800 border border-gray-700 text-yellow-400 text-xs px-3 py-1 rounded-full font-medium">
-                    {i === 0 ? '🏆 ' : ''}{w}
-                  </span>
+          {/* All wheels in a row */}
+          <div className="flex gap-4 w-full justify-center flex-wrap items-start">
+            {wheels.map(wheel => {
+              const maxW = wheels.length === 1 ? 520 : wheels.length === 2 ? 420 : 300
+              return (
+                <div
+                  key={wheel.id}
+                  onClick={() => setActiveId(wheel.id)}
+                  className={`flex flex-col items-center gap-2 cursor-pointer rounded-2xl p-2 transition ring-2 ${
+                    wheel.id === activeId ? 'ring-purple-500' : 'ring-transparent hover:ring-gray-700'
+                  }`}
+                  style={{ width: maxW, flexShrink: 0 }}
+                >
+                  {/* Wheel name */}
+                  <div className="flex items-center justify-center gap-1.5 w-full px-2">
+                    <span className="text-sm font-bold text-gray-100 tracking-wide truncate">{wheel.name}</span>
+                  </div>
+
+                  <SpinningWheel
+                    key={wheel.id}
+                    items={wheel.items}
+                    onWinner={(name) => onWinner(wheel.id, name, wheel.presetId, wheel.name, wheel.presetSessionId)}
+                    onRegisterSpin={(fn) => { spinFnsRef.current[wheel.id] = fn }}
+                  />
+
+                  {wheel.winHistory.length > 0 && (
+                    <div className="w-full px-1">
+                      <p className="text-xs text-gray-500 uppercase tracking-wider mb-1">Derniers gagnants</p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {wheel.winHistory.map((w, i) => (
+                          <span key={i} className="bg-gray-800 border border-gray-700 text-yellow-400 text-xs px-2.5 py-0.5 rounded-full font-medium">
+                            {i === 0 ? '🏆 ' : ''}{w}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+
+          {/* Preset session results */}
+          {presetSession && Object.keys(presetSession.results).length > 0 && (
+            <div
+              className="w-full flex-shrink-0 rounded-2xl overflow-hidden shadow-xl"
+              style={{
+                maxWidth: 340,
+                background: 'linear-gradient(135deg, #1a1d23 0%, #1f2128 100%)',
+                border: '1px solid rgba(251,191,36,0.2)',
+                boxShadow: '0 0 40px rgba(251,191,36,0.08)',
+              }}
+            >
+              {/* Header */}
+              <div
+                className="flex items-center justify-between px-4 py-3"
+                style={{ background: 'linear-gradient(135deg, rgba(251,191,36,0.15), rgba(245,158,11,0.05))' }}
+              >
+                <div className="flex items-center gap-2.5">
+                  <img src="/logo-favicon.png" alt="" className="w-6 h-6 rounded-lg object-contain" />
+                  <div>
+                    <p className="text-xs text-yellow-400/60 uppercase tracking-widest font-semibold leading-none mb-0.5">Résultat</p>
+                    <p className="text-sm font-black text-white leading-none">{presetSession.game}</p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setPresetSession(null)}
+                  className="w-6 h-6 flex items-center justify-center rounded-full text-gray-600 hover:text-gray-300 hover:bg-white/10 transition text-base leading-none"
+                >×</button>
+              </div>
+
+              {/* Results rows */}
+              <div className="px-4 py-3 space-y-2.5">
+                {Object.entries(presetSession.results).map(([wName, result]) => (
+                  <div key={wName} className="flex items-center justify-between gap-3">
+                    <span className="text-xs text-gray-500 font-medium">{wName}</span>
+                    <span
+                      className="text-sm font-black text-white px-3 py-1 rounded-xl"
+                      style={{ background: 'rgba(251,191,36,0.15)', border: '1px solid rgba(251,191,36,0.25)' }}
+                    >
+                      {result}
+                    </span>
+                  </div>
                 ))}
               </div>
             </div>
+          )}
+
+          {/* Spin All button — only visible when multiple wheels */}
+          {wheels.length > 1 && (
+            <button
+              onClick={spinAll}
+              className="px-12 py-3 bg-yellow-500 hover:bg-yellow-400 active:scale-95 text-black font-black text-lg rounded-full uppercase tracking-widest transition-all shadow-xl shadow-yellow-500/30"
+            >
+              ⚡ Spin All !
+            </button>
           )}
         </div>
 
@@ -421,6 +625,13 @@ export default function App() {
               onAddDemo={() => addDemoViewers(activeWheel.id)}
               onRescan={rescan}
             />
+          ) : activeWheel.type === 'memecoin' ? (
+            <MemeWheelPanel
+              wheel={activeWheel}
+              onItemsChange={(items) => setMemeItems(activeWheel.id, items)}
+              onCountChange={(count) => setMemeCount(activeWheel.id, count)}
+              onAddressMapChange={(map) => setMemeAddresses(activeWheel.id, map)}
+            />
           ) : (
             <FreeWheelPanel
               wheel={activeWheel}
@@ -436,10 +647,95 @@ export default function App() {
       {winner && (
         <WinnerPopup
           winner={winner.name}
+          fullAddress={winner.fullAddress || null}
           onClose={handleClose}
           onRemoveWinner={handleRemoveWinner}
           onRemoveAndSpinAgain={handleRemoveAndSpin}
+          presetGame={winner.presetId ? winner.name : null}
+          onGenerateSubWheels={winner.presetId ? () => generateSubWheels(winner.presetId, winner.name) : null}
         />
+      )}
+
+      {showPresets && (
+        <PresetPanel
+          config={presetConfig}
+          onConfigChange={updatePresetConfig}
+          onLaunch={launchPreset}
+          onClose={() => setShowPresets(false)}
+        />
+      )}
+
+      {/* ── Preset results modal ── */}
+      {resultsModalOpen && presetSession && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: 'rgba(0,0,0,0.75)', backdropFilter: 'blur(6px)' }}
+          onClick={() => setResultsModalOpen(false)}
+        >
+          <div
+            className="relative overflow-hidden rounded-2xl shadow-2xl"
+            style={{
+              maxWidth: 360, width: '100%',
+              background: '#1a1d23',
+              border: '1px solid rgba(251,191,36,0.25)',
+              animation: 'popIn 0.3s cubic-bezier(0.34, 1.56, 0.64, 1)',
+            }}
+            onClick={e => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div
+              className="flex items-center justify-between px-5 py-4"
+              style={{
+                background: 'linear-gradient(135deg, rgba(251,191,36,0.18), rgba(245,158,11,0.05))',
+                borderBottom: '1px solid rgba(251,191,36,0.15)',
+              }}
+            >
+              <div className="flex items-center gap-3">
+                <img
+                  src="/logo-favicon.png" alt=""
+                  className="w-9 h-9 rounded-xl object-contain shadow-lg"
+                  style={{ background: 'rgba(0,0,0,0.3)' }}
+                />
+                <div>
+                  <p className="text-[10px] text-yellow-400/60 uppercase tracking-widest font-semibold leading-none mb-0.5">Résultats</p>
+                  <p className="text-base font-black text-white leading-none">{presetSession.game}</p>
+                </div>
+              </div>
+              <button
+                onClick={() => setResultsModalOpen(false)}
+                className="w-8 h-8 flex items-center justify-center rounded-lg text-gray-500 hover:text-white hover:bg-white/10 transition text-xl leading-none"
+              >×</button>
+            </div>
+
+            {/* Results rows */}
+            <div className="px-5 py-5 space-y-3">
+              {Object.entries(presetSession.results).map(([wName, result]) => (
+                <div key={wName} className="flex items-center justify-between gap-3">
+                  <span className="text-sm text-gray-400 font-medium">{wName}</span>
+                  <span
+                    className="text-base font-black text-white px-4 py-1.5 rounded-xl"
+                    style={{ background: 'rgba(251,191,36,0.15)', border: '1px solid rgba(251,191,36,0.25)' }}
+                  >
+                    {result}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            {/* Close button */}
+            <div className="px-5 pb-5">
+              <button
+                onClick={() => setResultsModalOpen(false)}
+                className="w-full py-2.5 rounded-xl font-black text-sm transition-all active:scale-95 text-black"
+                style={{ background: 'linear-gradient(135deg, #FBBF24, #F59E0B)', boxShadow: '0 4px 20px rgba(251,191,36,0.3)' }}
+              >
+                Fermer
+              </button>
+            </div>
+          </div>
+
+          <style>{`@keyframes popIn { from { transform: scale(0.85); opacity: 0; } to { transform: scale(1); opacity: 1; } }`}</style>
+        </div>
       )}
     </div>
   )

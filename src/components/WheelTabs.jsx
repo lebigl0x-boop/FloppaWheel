@@ -5,6 +5,7 @@ export default function WheelTabs({ wheels, activeId, onSelect, onAdd, onRemove,
   const [editingId, setEditingId] = useState(null)
   const [editVal, setEditVal] = useState('')
   const inputRef = useRef(null)
+  const addBtnRef = useRef(null)
 
   const startEdit = (wheel, e) => {
     e.stopPropagation()
@@ -50,7 +51,7 @@ export default function WheelTabs({ wheels, activeId, onSelect, onAdd, onRemove,
                     : 'text-gray-400 hover:text-white hover:bg-gray-700/50'
                 }`}
               >
-                <span>{wheel.type === 'twitch' ? '📡' : '✏️'}</span>
+                <span>{wheel.type === 'twitch' ? '📡' : wheel.type === 'memecoin' ? '🪙' : '✏️'}</span>
                 <span className="max-w-[110px] truncate">{wheel.name}</span>
                 {/* Pencil icon on hover for rename */}
                 <span
@@ -80,8 +81,9 @@ export default function WheelTabs({ wheels, activeId, onSelect, onAdd, onRemove,
       </div>
 
       {/* Add button — outside overflow container */}
-      <div className="relative flex-shrink-0">
+      <div className="flex-shrink-0">
         <button
+          ref={addBtnRef}
           onClick={() => setShowMenu(m => !m)}
           className="flex items-center px-2 py-1 rounded-md text-gray-500 hover:text-white hover:bg-gray-700/50 text-lg leading-none transition"
           title="Ajouter une roue"
@@ -89,33 +91,53 @@ export default function WheelTabs({ wheels, activeId, onSelect, onAdd, onRemove,
           +
         </button>
 
-        {showMenu && (
-          <>
-            <div className="fixed inset-0 z-40" onClick={() => setShowMenu(false)} />
-            <div className="absolute left-0 top-9 bg-gray-700 border border-gray-600 rounded-lg shadow-2xl z-50 py-1 min-w-[190px]">
-              <button
-                onClick={() => { onAdd('twitch'); setShowMenu(false) }}
-                className="w-full flex items-center gap-3 px-4 py-2.5 text-sm text-gray-200 hover:bg-gray-600 transition text-left"
+        {showMenu && (() => {
+          const rect = addBtnRef.current?.getBoundingClientRect()
+          const top = rect ? rect.bottom + 6 : 54
+          const left = rect
+            ? Math.min(rect.left, window.innerWidth - 200)
+            : 0
+          return (
+            <>
+              <div className="fixed inset-0 z-40" onClick={() => setShowMenu(false)} />
+              <div
+                className="fixed bg-gray-700 border border-gray-600 rounded-xl shadow-2xl z-50 py-1.5 min-w-[200px]"
+                style={{ top, left }}
               >
-                <span>📡</span>
-                <div>
-                  <div className="font-medium">Roue Twitch</div>
-                  <div className="text-xs text-gray-400">Viewers du chat</div>
-                </div>
-              </button>
-              <button
-                onClick={() => { onAdd('free'); setShowMenu(false) }}
-                className="w-full flex items-center gap-3 px-4 py-2.5 text-sm text-gray-200 hover:bg-gray-600 transition text-left"
-              >
-                <span>✏️</span>
-                <div>
-                  <div className="font-medium">Roue Libre</div>
-                  <div className="text-xs text-gray-400">Une ligne = un item</div>
-                </div>
-              </button>
-            </div>
-          </>
-        )}
+                <button
+                  onClick={() => { onAdd('twitch'); setShowMenu(false) }}
+                  className="w-full flex items-center gap-3 px-4 py-2.5 text-sm text-gray-200 hover:bg-gray-600 transition text-left"
+                >
+                  <span>📡</span>
+                  <div>
+                    <div className="font-medium">Roue Twitch</div>
+                    <div className="text-xs text-gray-400">Viewers du chat</div>
+                  </div>
+                </button>
+                <button
+                  onClick={() => { onAdd('free'); setShowMenu(false) }}
+                  className="w-full flex items-center gap-3 px-4 py-2.5 text-sm text-gray-200 hover:bg-gray-600 transition text-left"
+                >
+                  <span>✏️</span>
+                  <div>
+                    <div className="font-medium">Roue Libre</div>
+                    <div className="text-xs text-gray-400">Une ligne = un item</div>
+                  </div>
+                </button>
+                <button
+                  onClick={() => { onAdd('memecoin'); setShowMenu(false) }}
+                  className="w-full flex items-center gap-3 px-4 py-2.5 text-sm text-gray-200 hover:bg-gray-600 transition text-left"
+                >
+                  <span>🪙</span>
+                  <div>
+                    <div className="font-medium">Roue Memecoin</div>
+                    <div className="text-xs text-gray-400">Pump.fun · DexScreener</div>
+                  </div>
+                </button>
+              </div>
+            </>
+          )
+        })()}
       </div>
 
       <style>{`
