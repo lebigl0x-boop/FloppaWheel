@@ -171,10 +171,15 @@ export default function App() {
       w.id !== wheelId ? w : { ...w, items: [] }
     )), [])
 
-  const setFreeText = useCallback((wheelId, text) =>
+  const setFreeText = useCallback((wheelId, text, configKey) => {
     setWheels(prev => prev.map(w =>
       w.id !== wheelId ? w : { ...w, freeText: text, items: parseFreeItems(text) }
-    )), [])
+    ))
+    if (configKey) {
+      const newVals = parseFreeItems(text).map(i => i.name)
+      setPresetConfig(cfg => ({ ...cfg, [configKey]: newVals }))
+    }
+  }, [])
 
   const renameWheel = useCallback((id, name) => {
     if (name.trim()) updateWheel(id, { name: name.trim() })
@@ -228,6 +233,7 @@ export default function App() {
         items: (def.configKey ? cfg[def.configKey] : def.items).map(n => ({ name: n, weight: 1 })),
         winHistory: [],
         presetSessionId: sessionId,
+        configKey: def.configKey || null,
       }))
       setWheels(newWheels)
       setActiveId(newWheels[0].id)
@@ -635,7 +641,7 @@ export default function App() {
           ) : (
             <FreeWheelPanel
               wheel={activeWheel}
-              onTextChange={(text) => setFreeText(activeWheel.id, text)}
+              onTextChange={(text) => setFreeText(activeWheel.id, text, activeWheel.configKey)}
               onNameChange={(name) => updateWheel(activeWheel.id, { name })}
             />
           )}
